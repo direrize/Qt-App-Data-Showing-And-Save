@@ -1,0 +1,29 @@
+# Папки сборки Qt
+build-*/
+Debug/
+Release/
+*.user
+*.autosave
+
+# Временные файлы Qt
+*.pro.user
+*.pro.user.*
+*.qrc.d
+moc_*
+qrc_*
+ui_*
+
+# Исполняемые файлы
+*.exe
+*.app
+*.dll
+*.so
+
+# Системные файлы
+.DS_Store
+Thumbs.db
+
+# Резервные копии
+*~
+*.bak
+*.backup
