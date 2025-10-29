@@ -3,17 +3,16 @@
 
 #include <QMainWindow>
 #include <QSerialPort>
-#include <QTableWidget>
 #include <QPushButton>
 #include <QTimer>
 #include <QDateTime>
-#include <QStackedWidget>
 #include <QtCharts/QChartView>
 #include <QtCharts/QLineSeries>
 #include <QtCharts/QValueAxis>
 #include <QtCharts/QDateTimeAxis>
 #include <QFile>
 #include <QTextStream>
+#include <QLabel>
 
 QT_CHARTS_USE_NAMESPACE
 
@@ -29,7 +28,6 @@ private slots:
     void readData();
     void toggleConnection();
     void processBuffer();
-    void toggleView();
     void toggleRecording();
 
 private:
@@ -43,15 +41,10 @@ private:
     void startRecording();
     void stopRecording();
     void processLine(const QByteArray &lineData);
-    //void processLine(const QByteArray &lineData, const QDateTime &timestamp);
-    //void handleParsed(const QString &sensor, const QString &unit, const QString &valueStr, const QDateTime &timestamp);
 
     QSerialPort *serial;
-    QTableWidget *dataTable;
     QPushButton *connectButton;
-    QPushButton *viewToggleButton;
     QPushButton *recordButton;
-    QStackedWidget *stackedWidget;
 
     // Графические компоненты
     QChart *chart;
@@ -60,19 +53,26 @@ private:
     QDateTimeAxis *axisX;
     QValueAxis *axisY;
 
+    // Метки для отображения текущих значений
+    QLabel *pressure1Label;
+    QLabel *pressure2Label;
+    QLabel *pressure1Value;
+    QLabel *pressure2Value;
+
     QByteArray readBuffer;
     QTimer *bufferTimer;
     static const int maxBufferSize = 2048;
-
-    bool filterControlChars = true;
-    QDateTime lastUpdateTime;
 
     // Для записи в файл
     bool isRecording = false;
     QFile *logFile = nullptr;
     QTextStream *logStream = nullptr;
 
-    //QString lastHeader;
+    // Хранение последних значений давления
+    double lastPressure1 = 0.0;
+    double lastPressure2 = 0.0;
+    QString pressure1Unit = "";
+    QString pressure2Unit = "";
 };
 
 #endif // MAINWINDOW_H

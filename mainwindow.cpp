@@ -3,15 +3,10 @@
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QSerialPortInfo>
-#include <QScrollBar>
-#include <QHeaderView>
 #include <QDebug>
 #include <QRegularExpression>
-#include <QGroupBox>
 #include <QHBoxLayout>
-#include <QLabel>
-#include <cmath>
-#include <QGraphicsLayout>
+#include <QGroupBox>
 #include <QFileDialog>
 #include <QDir>
 #include <QLocale>
@@ -19,16 +14,15 @@
 SerialMonitor::SerialMonitor(QWidget *parent)
     : QMainWindow(parent), serial(nullptr)
 {
+    setupChart();
     setupUI();
     setupSerialPort();
-    setupChart();
 
     bufferTimer = new QTimer(this);
-    bufferTimer->setInterval(100); // Увеличенный интервал для стабильности
+    bufferTimer->setInterval(100);
     bufferTimer->setSingleShot(true);
     connect(bufferTimer, &QTimer::timeout, this, &SerialMonitor::processBuffer);
 
-    // Инициализация буфера
     readBuffer.reserve(maxBufferSize);
 }
 
@@ -46,37 +40,55 @@ void SerialMonitor::setupUI()
     QWidget *centralWidget = new QWidget(this);
     QVBoxLayout *mainLayout = new QVBoxLayout(centralWidget);
 
-    // Виджет для переключения между таблицей и графиком
-    stackedWidget = new QStackedWidget();
+    // Группа для отображения текущих значений давления
+    QGroupBox *pressureGroup = new QGroupBox("Текущие значения давления");
+    QHBoxLayout *pressureLayout = new QHBoxLayout(pressureGroup);
 
-    // Таблица для отображения данных
-    dataTable = new QTableWidget();
-    dataTable->setColumnCount(4);
-    dataTable->setHorizontalHeaderLabels({"Время", "Датчик", "Размерность", "Значение"});
-    dataTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    dataTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-    dataTable->verticalHeader()->setVisible(false);
-    dataTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    dataTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    dataTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    dataTable->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    // Первое давление
+    QWidget *pressure1Widget = new QWidget();
+    QVBoxLayout *pressure1Layout = new QVBoxLayout(pressure1Widget);
+    pressure1Label = new QLabel("Датчик Пирани");
+    pressure1Value = new QLabel("--");
 
-    // Добавляем таблицу в stackedWidget
-    stackedWidget->addWidget(dataTable);
+    // Второе давление
+    QWidget *pressure2Widget = new QWidget();
+    QVBoxLayout *pressure2Layout = new QVBoxLayout(pressure2Widget);
+    pressure2Label = new QLabel("Датчик Пеннинга");
+    pressure2Value = new QLabel("--");
+
+    // Увеличиваем шрифт для лучшей читаемости
+    QFont valueFont = pressure1Value->font();
+    valueFont.setPointSize(16);
+    valueFont.setBold(true);
+    pressure1Value->setFont(valueFont);
+    pressure2Value->setFont(valueFont);
+
+    QFont labelFont = pressure1Label->font();
+    labelFont.setPointSize(12);
+    pressure1Label->setFont(labelFont);
+    pressure2Label->setFont(labelFont);
+
+    pressure1Layout->addWidget(pressure1Label);
+    pressure1Layout->addWidget(pressure1Value);
+    pressure2Layout->addWidget(pressure2Label);
+    pressure2Layout->addWidget(pressure2Value);
+
+    pressureLayout->addWidget(pressure1Widget);
+    pressureLayout->addWidget(pressure2Widget);
+    pressureLayout->addStretch();
 
     // Кнопки управления
     QHBoxLayout *buttonLayout = new QHBoxLayout();
     connectButton = new QPushButton("Подключить");
-    viewToggleButton = new QPushButton("График");
     recordButton = new QPushButton("Начать запись");
 
     buttonLayout->addWidget(connectButton);
-    buttonLayout->addWidget(viewToggleButton);
     buttonLayout->addWidget(recordButton);
     buttonLayout->addStretch();
 
     // Компоновка
-    mainLayout->addWidget(stackedWidget);
+    mainLayout->addWidget(pressureGroup);
+    mainLayout->addWidget(chartView);  // График
     mainLayout->addLayout(buttonLayout);
 
     // Настройка главного окна
@@ -87,7 +99,6 @@ void SerialMonitor::setupUI()
 
     // Соединение сигналов
     connect(connectButton, &QPushButton::clicked, this, &SerialMonitor::toggleConnection);
-    connect(viewToggleButton, &QPushButton::clicked, this, &SerialMonitor::toggleView);
     connect(recordButton, &QPushButton::clicked, this, &SerialMonitor::toggleRecording);
 }
 
@@ -97,7 +108,6 @@ void SerialMonitor::setupChart()
     chart = new QChart();
     chart->setTitle("Динамика давления");
     chart->setTheme(QChart::ChartThemeLight);
-    chart->layout()->setContentsMargins(0, 0, 0, 0);
     chart->setBackgroundBrush(Qt::white);
 
     // Создаем серию данных
@@ -122,16 +132,13 @@ void SerialMonitor::setupChart()
 
     axisY = new QValueAxis();
     axisY->setTitleText("Значение");
-    axisY->setLabelFormat("%.0f");
+    axisY->setLabelFormat("%.2f");
     chart->addAxis(axisY, Qt::AlignLeft);
     series->attachAxis(axisY);
 
     // Создаем виджет для отображения графика
     chartView = new QChartView(chart);
     chartView->setRenderHint(QPainter::Antialiasing);
-
-    // Добавляем график в stackedWidget
-    stackedWidget->addWidget(chartView);
 }
 
 void SerialMonitor::setupSerialPort()
@@ -141,7 +148,6 @@ void SerialMonitor::setupSerialPort()
     // Поиск доступных портов
     const auto ports = QSerialPortInfo::availablePorts();
     if (!ports.isEmpty()) {
-        // Пытаемся найти порт с именем COM3, если нет - берем первый доступный
         bool com3Found = false;
         foreach (const QSerialPortInfo &port, ports) {
             if (port.portName() == "COM3") {
@@ -176,16 +182,10 @@ void SerialMonitor::setupSerialPort()
 
 double SerialMonitor::convertScientificToDouble(const QString& sciValue)
 {
-    // Создаем копию строки для обработки
     QString value = sciValue.trimmed();
-
-    // Заменяем возможные запятые на точки
     value.replace(',', '.');
-
-    // Удаляем все пробелы (на случай, если число вида "3.87 E-02")
     value.remove(' ');
 
-    // Используем локаль C для гарантии правильного преобразования
     QLocale locale(QLocale::C);
     bool ok;
     double result = locale.toDouble(value, &ok);
@@ -205,7 +205,6 @@ void SerialMonitor::updateChart(double value, const QDateTime& timestamp)
 
     // Если это первая точка данных
     if (series->points().size() == 1) {
-        // Устанавливаем начальный диапазон
         axisY->setRange(value * 0.9, value * 1.1);
         axisX->setRange(
             timestamp.addSecs(-5),
@@ -264,7 +263,6 @@ QByteArray SerialMonitor::removeSpecialChars(const QByteArray &data)
 
 void SerialMonitor::parseAndDisplayData(const QString& line, const QDateTime& timestamp)
 {
-    // Обновленное регулярное выражение для обработки чисел и статуса OFF
     static QRegularExpression regex(
         R"((\w+):(\w+)\s*:\s*([-+]?[\d.]+(?:[Ee][-+]?\d+)?|OFF))"
         );
@@ -281,36 +279,29 @@ void SerialMonitor::parseAndDisplayData(const QString& line, const QDateTime& ti
             return;
         }
 
-        // Для таблицы и файла используем исходное значение
-        QString displayValue = valueStr;
+        double value = convertScientificToDouble(valueStr);
 
-        // Для графика преобразуем в число
-        double valueForChart = convertScientificToDouble(valueStr);
-
-        // Добавляем строку в таблицу
-        int row = dataTable->rowCount();
-        dataTable->insertRow(row);
-
-        QString time = timestamp.toString("hh:mm:ss.zzz");
-        dataTable->setItem(row, 0, new QTableWidgetItem(time));
-        dataTable->setItem(row, 1, new QTableWidgetItem(sensor));
-        dataTable->setItem(row, 2, new QTableWidgetItem(unit));
-        dataTable->setItem(row, 3, new QTableWidgetItem(displayValue));
-
-        // Автопрокрутка к последней строке
-        dataTable->scrollToBottom();
-
-        // Обновляем график, если мы в режиме графика
-        if (stackedWidget->currentIndex() == 1) {
-            updateChart(valueForChart, timestamp);
+        // Обновляем соответствующий датчик
+        if (sensor.contains("TM2")) {
+            lastPressure1 = value;
+            pressure1Unit = unit;
+            pressure1Value->setText(QString("%1 %2").arg(value, 0, 'f', 4).arg(unit));
         }
+        else if (sensor.contains("PM1")) {
+            lastPressure2 = value;
+            pressure2Unit = unit;
+            pressure2Value->setText(QString("%1 %2").arg(value, 0, 'f', 4).arg(unit));
+        }
+
+        // Обновляем график
+        updateChart(value, timestamp);
 
         // Запись в файл (если запись активна)
         if (isRecording && logFile && logFile->isOpen()) {
             *logStream << timestamp.toString("hh:mm:ss.zzz") << ","
                        << sensor << ","
                        << unit << ","
-                       << displayValue << "\n";
+                       << valueStr << "\n";
             logStream->flush();
         }
     } else {
@@ -324,7 +315,6 @@ void SerialMonitor::readData()
     qDebug() << "Received data:" << newData;
     readBuffer.append(newData);
 
-    // Проверка и обрезка буфера при необходимости
     if (readBuffer.size() > maxBufferSize) {
         readBuffer = readBuffer.right(maxBufferSize / 2);
     }
@@ -336,11 +326,9 @@ void SerialMonitor::processBuffer()
 {
     if (readBuffer.isEmpty()) return;
 
-    // Нормализуем окончания строк
     readBuffer.replace("\r\n", "\n");
     readBuffer.replace('\r', '\n');
 
-    // Обработка всех полных строк в буфере
     int endIndex;
     while ((endIndex = readBuffer.indexOf('\n')) != -1) {
         QByteArray lineData = readBuffer.left(endIndex).trimmed();
@@ -351,7 +339,6 @@ void SerialMonitor::processBuffer()
         }
     }
 
-    // Если буфер становится слишком большим, обрезаем его
     if (readBuffer.size() > maxBufferSize) {
         readBuffer = readBuffer.right(maxBufferSize / 2);
     }
@@ -359,7 +346,6 @@ void SerialMonitor::processBuffer()
 
 void SerialMonitor::processLine(const QByteArray &lineData)
 {
-    // Удаление специальных символов
     QByteArray cleaned = removeSpecialChars(lineData);
     QString line = QString::fromLatin1(cleaned);
     line.remove('\r');
@@ -373,70 +359,29 @@ void SerialMonitor::processLine(const QByteArray &lineData)
 void SerialMonitor::toggleConnection()
 {
     if (serial->isOpen()) {
-        // Отключаем сигнал перед закрытием
         disconnect(serial, &QSerialPort::readyRead, this, &SerialMonitor::readData);
         serial->close();
         bufferTimer->stop();
         readBuffer.clear();
         connectButton->setText("Подключить");
         statusBar()->showMessage("Порт отключен");
+
+        // Сбрасываем отображаемые значения
+        pressure1Value->setText("--");
+        pressure2Value->setText("--");
+        series->clear();
     } else {
         if (serial->open(QIODevice::ReadOnly)) {
             readBuffer.clear();
-            // Подключаем сигнал с гарантией однократного соединения
             connect(serial, &QSerialPort::readyRead, this, &SerialMonitor::readData, Qt::UniqueConnection);
             connectButton->setText("Отключить");
             statusBar()->showMessage("Подключено к " + serial->portName() +
                                      " | " + QString::number(serial->baudRate()) + " бод");
-
-            // Очистка таблицы и графика
-            dataTable->setRowCount(0);
             series->clear();
         } else {
             QMessageBox::critical(this, "Ошибка подключения",
                                   "Не удалось открыть порт:\n" + serial->errorString());
         }
-    }
-}
-
-void SerialMonitor::toggleView()
-{
-    if (stackedWidget->currentIndex() == 0) {
-        // Переключаемся на график
-        stackedWidget->setCurrentIndex(1);
-        viewToggleButton->setText("Таблица");
-
-        // Обновляем график для отображения текущих данных
-        if (dataTable->rowCount() > 0) {
-            series->clear();
-            for (int i = 0; i < dataTable->rowCount(); ++i) {
-                QString timeStr = dataTable->item(i, 0)->text();
-                double value = dataTable->item(i, 3)->text().toDouble();
-                QDateTime timestamp = QDateTime::fromString(timeStr, "hh:mm:ss.zzz");
-                timestamp.setDate(QDate::currentDate());
-                series->append(timestamp.toMSecsSinceEpoch(), value);
-            }
-
-            // Обновляем масштабирование
-            if (!series->points().isEmpty()) {
-                QDateTime firstTime = QDateTime::fromMSecsSinceEpoch(series->points().first().x());
-                QDateTime lastTime = QDateTime::fromMSecsSinceEpoch(series->points().last().x());
-                axisX->setRange(firstTime, lastTime);
-
-                double minY = series->points().first().y();
-                double maxY = series->points().first().y();
-                for (const QPointF &point : series->points()) {
-                    if (point.y() < minY) minY = point.y();
-                    if (point.y() > maxY) maxY = point.y();
-                }
-                double range = maxY - minY;
-                axisY->setRange(minY - range * 0.1, maxY + range * 0.1);
-            }
-        }
-    } else {
-        // Переключаемся на таблицу
-        stackedWidget->setCurrentIndex(0);
-        viewToggleButton->setText("График");
     }
 }
 
