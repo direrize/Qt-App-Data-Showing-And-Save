@@ -11,9 +11,10 @@
 #include <QDir>
 #include <QLocale>
 #include <QTextCodec>
+#include <QLogValueAxis>
 
 SerialMonitor::SerialMonitor(QWidget *parent)
-    : QMainWindow(parent), serial(nullptr)
+    : QMainWindow(parent), serial(nullptr),  isDisplayStartSet(false)
 {
     setupChart();
     setupUI();
@@ -112,18 +113,28 @@ void SerialMonitor::setupChart()
     chart->setTitle("Динамика давления");
     chart->setTheme(QChart::ChartThemeLight);
     chart->setBackgroundBrush(Qt::white);
+    chart->legend()->setVisible(true);
+    chart->legend()->setAlignment(Qt::AlignBottom);
 
-    // Создаем серию данных
-    series = new QLineSeries();
-    series->setName("Давление");
+    // Создаем серии данных для двух датчиков
+    seriesTM2 = new QLineSeries();
+    seriesTM2->setName("Датчик Пирани");
 
-    // Настраиваем внешний вид линии
-    QPen pen(Qt::blue);
-    pen.setWidth(2);
-    series->setPen(pen);
+    seriesPM1 = new QLineSeries();
+    seriesPM1->setName("Датчик Пеннинга");
+
+    // Настраиваем внешний вид линий
+    QPen penTM2(Qt::blue);
+    penTM2.setWidth(2);
+    seriesTM2->setPen(penTM2);
+
+    QPen penPM1(Qt::red);
+    penPM1.setWidth(2);
+    seriesPM1->setPen(penPM1);
 
     // Добавляем серию в график
-    chart->addSeries(series);
+    chart->addSeries(seriesTM2);
+    chart->addSeries(seriesPM1);
 
     // Настройка осей
     axisX = new QDateTimeAxis();
@@ -131,13 +142,18 @@ void SerialMonitor::setupChart()
     axisX->setFormat("hh:mm:ss");
     axisX->setLabelsAngle(-45);
     chart->addAxis(axisX, Qt::AlignBottom);
-    series->attachAxis(axisX);
+    seriesTM2->attachAxis(axisX);
+    seriesPM1->attachAxis(axisX);
 
-    axisY = new QValueAxis();
-    axisY->setTitleText("Значение");
-    axisY->setLabelFormat("%.2f");
+    axisY = new QLogValueAxis();
+    axisY->setTitleText("Давление");
+    axisY->setLabelFormat("%.1e");
+    axisY->setBase(10.0);
+    axisY->setMin(1e-7);
+    axisY->setMax(1e4);
     chart->addAxis(axisY, Qt::AlignLeft);
-    series->attachAxis(axisY);
+    seriesTM2->attachAxis(axisY);
+    seriesPM1->attachAxis(axisY);
 
     // Создаем виджет для отображения графика
     chartView = new QChartView(chart);
@@ -199,49 +215,90 @@ double SerialMonitor::convertScientificToDouble(const QString& sciValue)
     return result;
 }
 
-void SerialMonitor::updateChart(double value, const QDateTime& timestamp)
+void SerialMonitor::updateTimeWindow(const QDateTime& currentTime)
 {
-    // Добавляем новую точку данных
-    qint64 msecs = timestamp.toMSecsSinceEpoch();
-    series->append(msecs, value);
+    if (!isDisplayStartSet) {
+        // Устанавливаем начальное время отображения
+        displayStartTime = currentTime;
+        isDisplayStartSet = true;
 
-    // Если это первая точка данных
-    if (series->points().size() == 1) {
-        axisY->setRange(value * 0.9, value * 1.1);
+        // Устанавливаем фиксированное окно в 10 минут
         axisX->setRange(
-            timestamp.addSecs(-5),
-            timestamp.addSecs(5)
+            displayStartTime,
+            displayStartTime.addSecs(displayMinutes * 60)
             );
-        return;
-    }
-
-    // Автоматическое масштабирование по X
-    qreal minX = series->points().first().x();
-    qreal maxX = series->points().last().x();
-    axisX->setRange(
-        QDateTime::fromMSecsSinceEpoch(minX),
-        QDateTime::fromMSecsSinceEpoch(maxX)
-        );
-
-    // Находим min/max значений для оси Y
-    qreal minY = series->points().first().y();
-    qreal maxY = series->points().first().y();
-    for (const QPointF &point : series->points()) {
-        if (point.y() < minY) minY = point.y();
-        if (point.y() > maxY) maxY = point.y();
-    }
-
-    // Добавляем 10% запаса по вертикали
-    double range = maxY - minY;
-    if (range < 0.1) {
-        minY = minY - 0.1;
-        maxY = maxY + 0.1;
     } else {
-        minY = minY - range * 0.1;
-        maxY = maxY + range * 0.1;
+        // Проверяем, не вышло ли текущее время за пределы окна
+        if (currentTime > displayStartTime.addSecs(displayMinutes * 60)) {
+            // Сдвигаем окно вперед
+            displayStartTime = currentTime.addSecs(-displayMinutes * 60);
+
+            // Обновляем диапазон оси X
+            axisX->setRange(
+                displayStartTime,
+                displayStartTime.addSecs(displayMinutes * 60)
+                );
+
+            // Удаляем точки, которые вышли за левую границу
+            auto removeOldPoints = [this](QVector<QPointF>& points) {
+                qint64 minTime = displayStartTime.toMSecsSinceEpoch();
+                auto it = points.begin();
+                while (it != points.end()) {
+                    if (it->x() < minTime) {
+                        it = points.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            };
+
+            removeOldPoints(pointsTM2);
+            removeOldPoints(pointsPM1);
+        }
+    }
+}
+
+void SerialMonitor::updateChart(double value, const QDateTime& timestamp, const QString& sensor)
+{
+    qint64 msecs = timestamp.toMSecsSinceEpoch();
+
+    // Обновляем временное окно
+    updateTimeWindow(timestamp);
+
+    // Добавляем точку в соответствующий вектор
+    if (sensor.contains("TM2")) {
+        pointsTM2.append(QPointF(msecs, value));
+    } else if (sensor.contains("PM1")) {
+        pointsPM1.append(QPointF(msecs, value));
     }
 
-    axisY->setRange(minY, maxY);
+    // Обновляем серии на графике
+    seriesTM2->replace(pointsTM2);
+    seriesPM1->replace(pointsPM1);
+
+    // Автоматическое масштабирование по Y
+    if (!pointsTM2.isEmpty() || !pointsPM1.isEmpty()) {
+        double minY = 1e10;
+        double maxY = -1e10;
+
+        // Находим min/max значений для обеих серий
+        for (const QPointF &point : pointsTM2) {
+            if (point.y() < minY) minY = point.y();
+            if (point.y() > maxY) maxY = point.y();
+        }
+        for (const QPointF &point : pointsPM1) {
+            if (point.y() < minY) minY = point.y();
+            if (point.y() > maxY) maxY = point.y();
+        }
+
+        // Добавляем запас по вертикали в логарифмической шкале
+        if (minY > 0 && maxY > 0) {
+            minY = std::max(1e-10, minY * 0.1);
+            maxY = maxY * 10.0;
+            axisY->setMin(minY);
+            axisY->setMax(maxY);
+        }
+    }
 }
 
 void SerialMonitor::parseAndDisplayData(const QString& line, const QDateTime& timestamp)
@@ -284,7 +341,7 @@ void SerialMonitor::parseAndDisplayData(const QString& line, const QDateTime& ti
         }
 
         // Обновляем график
-        updateChart(numericValue, timestamp);
+        updateChart(numericValue, timestamp, sensor);
 
         // Запись в файл (если запись активна)
         if (isRecording && logFile && logFile->isOpen()) {
@@ -398,7 +455,11 @@ void SerialMonitor::toggleConnection()
         // Сбрасываем отображаемые значения
         pressure1Value->setText("--");
         pressure2Value->setText("--");
-        series->clear();
+        pointsTM2.clear();
+        pointsPM1.clear();
+        seriesTM2->clear();
+        seriesPM1->clear();
+        isDisplayStartSet = false;
     } else {
         if (serial->open(QIODevice::ReadOnly)) {
             readBuffer.clear();
@@ -406,7 +467,11 @@ void SerialMonitor::toggleConnection()
             connectButton->setText("Отключить");
             statusBar()->showMessage("Подключено к " + serial->portName() +
                                      " | " + QString::number(serial->baudRate()) + " бод");
-            series->clear();
+            pointsTM2.clear();
+            pointsPM1.clear();
+            seriesTM2->clear();
+            seriesPM1->clear();
+            isDisplayStartSet = false;
         } else {
             QMessageBox::critical(this, "Ошибка подключения",
                                   "Не удалось открыть порт:\n" + serial->errorString());

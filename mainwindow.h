@@ -10,6 +10,7 @@
 #include <QtCharts/QLineSeries>
 #include <QtCharts/QValueAxis>
 #include <QtCharts/QDateTimeAxis>
+#include <QtCharts/QLogValueAxis>
 #include <QFile>
 #include <QTextStream>
 #include <QLabel>
@@ -37,12 +38,13 @@ private:
     void parseAndDisplayData(const QString& line, const QDateTime& timestamp);
     QByteArray removeSpecialChars(const QByteArray &data);
     double convertScientificToDouble(const QString& sciValue);
-    void updateChart(double value, const QDateTime& timestamp);
+    void updateChart(double value, const QDateTime& timestamp, const QString& sensor);
     void startRecording();
     void stopRecording();
     void processLine(const QByteArray &lineData, const QDateTime& timestamp);
     QString formatScientificFromString(const QString& sciValue);
     QString formatExponentFromString(const QString& exponentStr);
+    void updateTimeWindow(const QDateTime& currentTime);
 
     QSerialPort *serial;
     QPushButton *connectButton;
@@ -51,9 +53,10 @@ private:
     // Графические компоненты
     QChart *chart;
     QChartView *chartView;
-    QLineSeries *series;
+    QLineSeries *seriesTM2;  // Для датчика TM2 (Пирани)
+    QLineSeries *seriesPM1;  // Для датчика PM1 (Пеннинг)
     QDateTimeAxis *axisX;
-    QValueAxis *axisY;
+    QLogValueAxis *axisY;
 
     // Метки для отображения текущих значений
     QLabel *pressure1Label;
@@ -69,6 +72,7 @@ private:
     bool isRecording = false;
     QFile *logFile = nullptr;
     QTextStream *logStream = nullptr;
+    QTextCodec *textCodec = nullptr;
 
     // Хранение последних значений давления
     double lastPressure1 = 0.0;
@@ -76,7 +80,13 @@ private:
     QString pressure1Unit = "";
     QString pressure2Unit = "";
 
-    QTextCodec *textCodec = nullptr;
+    // Для хранения данных графика
+    QVector<QPointF> pointsTM2;
+    QVector<QPointF> pointsPM1;
+    static const int displayMinutes = 10; // Отображать последние 10 минут
+
+    QDateTime displayStartTime;
+    bool isDisplayStartSet = false;
 };
 
 #endif // MAINWINDOW_H
