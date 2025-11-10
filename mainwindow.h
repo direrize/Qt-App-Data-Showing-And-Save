@@ -40,7 +40,9 @@ private:
     void updateChart(double value, const QDateTime& timestamp);
     void startRecording();
     void stopRecording();
-    void processLine(const QByteArray &lineData);
+    void processLine(const QByteArray &lineData, const QDateTime& timestamp);
+    QString formatScientificFromString(const QString& sciValue);
+    QString formatExponentFromString(const QString& exponentStr);
 
     QSerialPort *serial;
     QPushButton *connectButton;
@@ -73,6 +75,8 @@ private:
     double lastPressure2 = 0.0;
     QString pressure1Unit = "";
     QString pressure2Unit = "";
+
+    QTextCodec *textCodec = nullptr;
 };
 
 #endif // MAINWINDOW_H

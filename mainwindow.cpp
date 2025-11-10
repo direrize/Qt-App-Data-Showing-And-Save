@@ -10,6 +10,7 @@
 #include <QFileDialog>
 #include <QDir>
 #include <QLocale>
+#include <QTextCodec>
 
 SerialMonitor::SerialMonitor(QWidget *parent)
     : QMainWindow(parent), serial(nullptr)
@@ -17,6 +18,8 @@ SerialMonitor::SerialMonitor(QWidget *parent)
     setupChart();
     setupUI();
     setupSerialPort();
+
+    textCodec = QTextCodec::codecForName("Windows-1251");
 
     bufferTimer = new QTimer(this);
     bufferTimer->setInterval(100);
@@ -184,7 +187,6 @@ double SerialMonitor::convertScientificToDouble(const QString& sciValue)
 {
     QString value = sciValue.trimmed();
     value.replace(',', '.');
-    value.remove(' ');
 
     QLocale locale(QLocale::C);
     bool ok;
@@ -242,25 +244,6 @@ void SerialMonitor::updateChart(double value, const QDateTime& timestamp)
     axisY->setRange(minY, maxY);
 }
 
-QByteArray SerialMonitor::removeSpecialChars(const QByteArray &data)
-{
-    QByteArray result;
-    result.reserve(data.size());
-
-    for (char c : data) {
-        unsigned char uc = static_cast<unsigned char>(c);
-
-        if (uc >= 32 && uc < 127) {
-            result.append(c);
-        }
-        else if (uc == '\t' || uc == '\n' || uc == '\r') {
-            result.append(c);
-        }
-    }
-
-    return result;
-}
-
 void SerialMonitor::parseAndDisplayData(const QString& line, const QDateTime& timestamp)
 {
     static QRegularExpression regex(
@@ -276,33 +259,44 @@ void SerialMonitor::parseAndDisplayData(const QString& line, const QDateTime& ti
         // Пропускаем данные если датчик выключен
         if (valueStr.compare("OFF", Qt::CaseInsensitive) == 0) {
             qDebug() << "Skipping OFF sensor:" << sensor;
+            if (sensor.contains("PM1")) {
+                pressure2Value->setText("OFF");
+            }
+            else {
+                pressure1Value->setText("OFF");
+            }
             return;
         }
 
-        double value = convertScientificToDouble(valueStr);
+        double numericValue = convertScientificToDouble(valueStr);
+        QString displayValue = formatScientificFromString(valueStr);
 
         // Обновляем соответствующий датчик
         if (sensor.contains("TM2")) {
-            lastPressure1 = value;
+            lastPressure1 = numericValue;
             pressure1Unit = unit;
-            pressure1Value->setText(QString("%1 %2").arg(value, 0, 'f', 4).arg(unit));
+            pressure1Value->setText(displayValue + " " + unit);
         }
         else if (sensor.contains("PM1")) {
-            lastPressure2 = value;
+            lastPressure2 = numericValue;
             pressure2Unit = unit;
-            pressure2Value->setText(QString("%1 %2").arg(value, 0, 'f', 4).arg(unit));
+            pressure2Value->setText(displayValue + " " + unit);
         }
 
         // Обновляем график
-        updateChart(value, timestamp);
+        updateChart(numericValue, timestamp);
 
         // Запись в файл (если запись активна)
         if (isRecording && logFile && logFile->isOpen()) {
-            *logStream << timestamp.toString("hh:mm:ss.zzz") << ","
-                       << sensor << ","
-                       << unit << ","
-                       << valueStr << "\n";
-            logStream->flush();
+            QTextCodec *codec = QTextCodec::codecForName("Windows-1251");
+            QByteArray dataLine = codec->fromUnicode(
+                timestamp.toString("hh:mm:ss.zzz") + "," +
+                sensor + "," +
+                unit + "," +
+                valueStr + "\n"
+                );
+            logFile->write(dataLine);
+            logFile->flush();
         }
     } else {
         qDebug() << "No match for line:" << line;
@@ -313,47 +307,82 @@ void SerialMonitor::readData()
 {
     QByteArray newData = serial->readAll();
     qDebug() << "Received data:" << newData;
+    QDateTime timestamp = QDateTime::currentDateTime();
+
     readBuffer.append(newData);
+
+    if (!bufferTimer->isActive()) {
+        bufferTimer->start();
+    }
 
     if (readBuffer.size() > maxBufferSize) {
         readBuffer = readBuffer.right(maxBufferSize / 2);
     }
-
-    bufferTimer->start();
 }
 
 void SerialMonitor::processBuffer()
 {
     if (readBuffer.isEmpty()) return;
 
-    readBuffer.replace("\r\n", "\n");
-    readBuffer.replace('\r', '\n');
+    QDateTime timestamp = QDateTime::currentDateTime();
 
-    int endIndex;
-    while ((endIndex = readBuffer.indexOf('\n')) != -1) {
-        QByteArray lineData = readBuffer.left(endIndex).trimmed();
-        readBuffer = readBuffer.mid(endIndex + 1);
+    // Быстрая очистка и разбор данных за один проход
+    int start = 0;
+    int end = 0;
 
-        if (!lineData.isEmpty()) {
-            processLine(lineData);
+    for (int i = 0; i < readBuffer.size(); ++i) {
+        char c = readBuffer[i];
+
+        if (c == '\n' || c == '\r') {
+            if (end > start) {
+                // Извлекаем и обрабатываем строку
+                QByteArray lineData = readBuffer.mid(start, end - start);
+                processLine(lineData, timestamp);
+            }
+            start = i + 1;
+            end = i + 1;
+        } else if (c >= 32 && c < 127) { // Только печатные символы
+            end = i + 1;
         }
+        // Игнорируем остальные символы
     }
 
-    if (readBuffer.size() > maxBufferSize) {
-        readBuffer = readBuffer.right(maxBufferSize / 2);
+    // Обновляем буфер - оставляем только необработанную часть
+    if (start > 0) {
+        readBuffer = readBuffer.mid(start);
     }
 }
 
-void SerialMonitor::processLine(const QByteArray &lineData)
+void SerialMonitor::processLine(const QByteArray &lineData, const QDateTime& timestamp)
 {
-    QByteArray cleaned = removeSpecialChars(lineData);
-    QString line = QString::fromLatin1(cleaned);
-    line.remove('\r');
+    if (lineData.isEmpty()) return;
 
-    if (!line.isEmpty()) {
-        QDateTime timestamp = QDateTime::currentDateTime();
-        parseAndDisplayData(line, timestamp);
+    QString line = QString::fromLatin1(lineData);
+    parseAndDisplayData(line, timestamp);
+}
+
+QString SerialMonitor::formatScientificFromString(const QString& sciValue)
+{
+    QString value = sciValue.trimmed().toUpper();
+
+    // Парсим мантиссу и экспоненту напрямую из строки
+    QStringList parts = value.split('E', Qt::SkipEmptyParts);
+    if (parts.size() != 2) {
+        return value; // Если не экспоненциальная запись, возвращаем как есть
     }
+
+    QString mantissa = parts[0].trimmed();
+    QString exponentStr = parts[1].trimmed();
+
+    QString cleanExp = exponentStr;
+    if (cleanExp.startsWith('+')) {
+        cleanExp = cleanExp.mid(1);
+    }
+    if (cleanExp.startsWith('0') && cleanExp.length() > 1) {
+        cleanExp = cleanExp.mid(1);
+    }
+
+    return mantissa + "e" + cleanExp;
 }
 
 void SerialMonitor::toggleConnection()
@@ -415,8 +444,9 @@ void SerialMonitor::startRecording()
         return;
     }
 
-    logStream = new QTextStream(logFile);
-    *logStream << "Время,Датчик,Размерность,Значение\n";
+    QByteArray header = textCodec->fromUnicode("Время,Датчик,Размерность,Значение\n");
+    logFile->write(header);
+    logFile->flush();
 
     isRecording = true;
     recordButton->setText("Остановить запись");
@@ -426,11 +456,6 @@ void SerialMonitor::startRecording()
 void SerialMonitor::stopRecording()
 {
     if (!isRecording) return;
-
-    if (logStream) {
-        delete logStream;
-        logStream = nullptr;
-    }
 
     if (logFile) {
         logFile->close();
